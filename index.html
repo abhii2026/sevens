@@ -578,7 +578,7 @@ input:focus{border-color:var(--gold-2);outline:none;box-shadow:0 0 0 3px rgba(va
 .pl-vn .stop{display:none}
 .pl-vn.on .play{display:none}
 .pl-vn.on .stop{display:inline}
-.pl-vn:not(.on) .play{animation:vnPulse 1.1s ease-in-out 3}
+.pl-vn:not(.on) .play{animation:vnPulse 1.4s ease-in-out infinite} /* keeps calling until it's played */
 .pl-vn.on{box-shadow:0 0 0 2px hsl(var(--h,40) 75% 78% / .45)}
 @keyframes vnIn{from{opacity:0;transform:scale(.6)}}
 .pop{
@@ -1891,10 +1891,10 @@ function nextAlert(){
   alertBusy=true;setTimeout(nextAlert,toast(alertQ.shift())+150);
 }
 // on screen long enough to read: about 60ms per character, 2.5s to 6s; returns the time shown
-function toast(m){
+function toast(m,hold){
   document.querySelectorAll('.toast').forEach(t=>t.remove());
   const d=document.createElement('div');d.className='toast';d.setAttribute('role','status');d.textContent=m;
-  const ms=Math.max(2500,Math.min(6000,String(m).length*60));
+  const ms=hold||Math.max(2500,Math.min(6000,String(m).length*60));
   document.body.appendChild(d);setTimeout(()=>d.classList.add('out'),ms-300);setTimeout(()=>d.remove(),ms);
   return ms;
 }
@@ -1966,6 +1966,7 @@ async function join(){
     return;
   }
   setStore('sevensN',n);
+  primeMic(); // the microphone question comes now, at the Join tap, not in the middle of a round
   // the code box decides: clearing it means "open a new table", even when the page came from an invite link
   const rmEl=document.getElementById('rm'),room=(rmEl?rmEl.value:roomFromUrl()).trim();
   T='';
@@ -3256,7 +3257,7 @@ async function startRec(held,noteOnly){
   let stream;
   audioSession('play-and-record');
   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
-  catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();return toast(e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?'Allow the microphone to send voice notes':'Couldn\u2019t use the microphone')}
+  catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();audioSession('playback');return e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?micHelp():toast('Couldn\u2019t use the microphone')}
   micAllowed=true;
   if(rec!==r||document.hidden||!T){ // cancelled while the prompt was up
     stream.getTracks().forEach(t=>t.stop());if(rec===r)rec=null;
@@ -3434,6 +3435,45 @@ function unlockAudio(){
 function audioReady(){return !!audioCtx&&audioCtx.state==='running'}
 // iPhone (Safari 16.4+) audio session: playback while listening (not muted by the silent switch), play-and-record while the mic is open
 function audioSession(t){try{if(navigator.audioSession&&navigator.audioSession.type!==t)navigator.audioSession.type=t}catch(e){}}
+// Join asks for the microphone, so the browser's question (or "it's blocked") comes before play, not mid-round.
+// It opens the mic for a moment and closes it at once; a later hold of the mic then starts straight away.
+let micBlocked=false;
+async function primeMic(){
+  if(micAllowed||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return;
+  let st='';try{st=(await navigator.permissions.query({name:'microphone'})).state}catch(e){}
+  if(st==='granted'){micAllowed=true;micBlocked=false;return}
+  // anything else, even "denied" (not every browser reports it truly), is settled by asking: a blocked site fails at once
+  try{const s=await navigator.mediaDevices.getUserMedia({audio:true});s.getTracks().forEach(t=>t.stop());micAllowed=true;micBlocked=false}
+  catch(e){if(e&&(e.name==='NotAllowedError'||e.name==='SecurityError')){micBlocked=true;setTimeout(()=>toast('Your microphone is blocked: you\u2019ll hear the table but can\u2019t talk. Hold \ud83c\udfa4 to see how to allow it.',6000),1200)}}
+  finally{audioSession('playback')}
+}
+// A blocked microphone gets no prompt at all (Chrome blocks a site after it was refused), so say where to allow it
+function micHelp(){
+  micBlocked=true;
+  const ua=navigator.userAgent;
+  const m=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1)
+    ?'Microphone blocked. In Safari tap aA in the address bar \u2192 Website Settings \u2192 Microphone \u2192 Allow (or Settings \u2192 Apps \u2192 Safari \u2192 Microphone), then reload.'
+    :/Android/.test(ua)
+    ?'Microphone blocked. Tap the icon left of the address \u2192 Permissions \u2192 Microphone \u2192 Allow. Still blocked? Phone Settings \u2192 Apps \u2192 Chrome \u2192 Permissions \u2192 Microphone \u2192 Allow. Then reload.'
+    :'Microphone blocked. Click the icon left of the address \u2192 Microphone \u2192 Allow, then reload.';
+  toast(m,11000);
+}
+// Wake sound without a tap: Chrome lets a page that has had a tap resume (or rebuild) its audio at any time.
+// Phones suspend it when another app takes the audio (sharing the invite in a chat app, a call), and an Android
+// output can stall while the context still says "running" (its clock stops), which played nothing at all.
+let ck={c:-1,w:0};
+function wakeAudio(){
+  if(muted||!audioCtx||document.visibilityState!=='visible')return;
+  const st=audioCtx.state,now=performance.now();
+  if(st==='suspended'||st==='interrupted'){audioCtx.resume().catch(()=>{});ck={c:-1,w:0};return}
+  if(st!=='running')return;
+  if(audioCtx.currentTime!==ck.c){ck={c:audioCtx.currentTime,w:now};return}
+  if(now-ck.w>600&&!rec){ // the clock hasn't moved in 0.6s: a stalled output, so start a fresh one
+    const old=audioCtx;audioCtx=null;try{old.close()}catch(e){}
+    hushLive();for(const L of liveIn.values()){L.base=-1;L.played=0}
+    talkCtx();ck={c:-1,w:0};
+  }
+}
 function othersTalking(){let n=0;for(const pid of talkers.keys())if(!G||pid!==G.you)n++;return n}
 const ULAW_DEC=(()=>{const t=new Float32Array(256);for(let i=0;i<256;i++){const u=~i&255,e=(u>>4)&7,m=u&15;let v=((m<<3)+132)<<e;v-=132;t[i]=(u&128?-v:v)/32768}return t})();
 function ulawEnc(x){
@@ -3445,7 +3485,7 @@ async function startLive(r){
   let stream;
   audioSession('play-and-record');
   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
-  catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();return toast(e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?'Allow the microphone to talk':'Couldn’t use the microphone')}
+  catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();audioSession('playback');return e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?micHelp():toast('Couldn’t use the microphone')}
   micAllowed=true;
   if(rec!==r||document.hidden||!T){
     stream.getTracks().forEach(t=>t.stop());if(rec===r)rec=null;
@@ -3522,7 +3562,7 @@ function onTalk(m){
   if(!G||!m||m.pid==null)return;
   if(m.end!=null){
     const L=liveIn.get(m.id);
-    if(L){if(!m.drop&&L.played>=Math.max(1,Math.ceil(m.end*.6)))heardLive.add(m.id);liveIn.delete(m.id)}
+    if(L){if(!m.drop&&L.played>=Math.max(1,Math.ceil(m.end*.6))&&clockRan(L))heardLive.add(m.id);liveIn.delete(m.id)}
     markTalking(m.pid,false);return;
   }
   markTalking(m.pid,true);
@@ -3532,13 +3572,15 @@ function onTalk(m){
   if(muted||document.visibilityState!=='visible'||G.lt!==1)return; // not heard live: the replay gets a badge
   // sound is turned on by the Join tap; a page reloaded straight into the game has none until its next tap (any tap,
   // silently). Until then talks aren't played live: they come back as the replay badge, with no prompt mid-game.
-  if(!ctx||ctx.state!=='running')return;
+  wakeAudio();
+  if(!ctx||ctx!==audioCtx||ctx.state!=='running')return;
   let u;try{const b=atob(m.a);u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i)}catch(e){return}
   // 8kHz mu-law to the context's rate (linear interpolation); some browsers won't make an 8kHz buffer
   const R=ctx.sampleRate,n=Math.max(1,Math.round(u.length*R/TALK_RATE)),buf=ctx.createBuffer(1,n,R),d=buf.getChannelData(0),k=(u.length-1)/Math.max(1,n-1);
   for(let i=0;i<n;i++){const x=i*k,j=x|0,f=x-j,a=ULAW_DEC[u[j]],b=ULAW_DEC[u[Math.min(u.length-1,j+1)]];d[i]=a+(b-a)*f}
   const now=ctx.currentTime;
   if(L.base<0)L.base=now+TALK_JITTER-m.s*TALK_CH;
+  if(!L.w0||L.ctx!==ctx){L.ctx=ctx;L.c0=now;L.w0=performance.now()}
   let at=L.base+m.s*TALK_CH;
   if(at<now+.02){
     if(m.s<L.maxS)return; // an old piece arriving after newer ones: skip it
@@ -3547,6 +3589,12 @@ function onTalk(m){
   L.maxS=Math.max(L.maxS,m.s);
   const sn=ctx.createBufferSource();sn.buffer=buf;sn.connect(ctx.destination);sn.start(at);
   L.played++;L.srcs.push(sn);if(L.srcs.length>8)L.srcs.shift();
+}
+// heard means the sound card really ran: the context's clock moved along with real time while the pieces played
+function clockRan(L){
+  if(!L.w0||!audioCtx||L.ctx!==audioCtx||audioCtx.state!=='running')return false;
+  const wall=(performance.now()-L.w0)/1000;
+  return wall<.5||audioCtx.currentTime-L.c0>=wall*.6;
 }
 function hushLive(){for(const L of liveIn.values()){for(const sn of L.srcs)try{sn.stop()}catch(e){}L.srcs=[]}}
 
@@ -3646,6 +3694,7 @@ function passIfAway(){
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState!=='visible'){stopRec(false);hushLive();return passIfAway()}
   resumedAt=Date.now(); // messages that arrived while the screen was off go to chat, not to seat bubbles
+  wakeAudio();
   if(T&&!practiceMode&&(!es||es.readyState!==1))connect();
   keepAwake();settleView();
 });
