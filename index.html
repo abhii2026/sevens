@@ -1954,6 +1954,7 @@ function forgetSeat(){
 
 let joining=false;
 async function join(){
+  unlockAudio(); // the Join / Open Table tap turns on table sound, so live talk plays for the whole game
   if(joining)return; // a double click must not open two tables
   const nmEl=document.getElementById('nm');
   const n=nmEl?nmEl.value.trim():'';
@@ -2361,7 +2362,10 @@ document.addEventListener('click',async e=>{
     copyText(url,markCopied);return;
   }
   if(e.target.closest('#soundBtn')){
-    muted=!muted;setStore('sevensMute',muted?'1':'0');if(muted){stopClip();hushLive()}
+    muted=!muted;setStore('sevensMute',muted?'1':'0');
+    // muted: no effects, no live voice, no replays; the whole audio engine pauses so nothing scheduled slips through
+    if(muted){stopClip();hushLive();if(audioCtx&&audioCtx.state==='running')audioCtx.suspend().catch(()=>{})}
+    else unlockAudio(); // this tap is allowed to start sound again
     toast(muted?'Sound muted':'Sound enabled');
     renderTopbarState();return;
   }
@@ -3235,10 +3239,10 @@ function recType(){
   if(!window.MediaRecorder||!MediaRecorder.isTypeSupported)return '';
   return ['audio/mp4;codecs=mp4a.40.2','audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(t=>{try{return MediaRecorder.isTypeSupported(t)}catch(e){return false}})||'';
 }
-async function startRec(held){
+async function startRec(held,noteOnly){
   closePops();
   if(rec||practiceMode||!T)return;
-  if(held&&liveReady()){
+  if(held&&!noteOnly&&liveReady()){
     if(othersTalking()>=TALK_OPEN_MAX)return toast('3 people are talking. Wait a moment.');
     const r={starting:true,hold:true,talk:true};rec=r;
     talkCtx(); // made or resumed inside the press, the only time iPhones allow it
@@ -3250,6 +3254,7 @@ async function startRec(held){
   const r={starting:true,hold:!!held};rec=r;
   if(held)paintRecBar(-1);
   let stream;
+  audioSession('play-and-record');
   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
   catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();return toast(e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?'Allow the microphone to send voice notes':'Couldn\u2019t use the microphone')}
   micAllowed=true;
@@ -3384,6 +3389,7 @@ function finishRec(r){
   if(r.finished)return;r.finished=true;
   clearInterval(r.timer);
   try{r.stream.getTracks().forEach(t=>t.stop())}catch(e){} // the phone's mic indicator goes off at once
+  audioSession('playback');
   if(rec===r)rec=null;
   const b=document.getElementById('recBar');if(b&&!rec)b.remove();
   if(!r.stopping)r.dur=r.live?Math.min(REC_MAX,performance.now()-r.t0):0;
@@ -3411,11 +3417,23 @@ function liveReady(){
 }
 function talkCtx(){
   try{if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)()}catch(e){return null}
-  if(audioCtx.state==='suspended')audioCtx.resume().catch(()=>{});
+  if(audioCtx.state!=='running'&&audioCtx.state!=='closed')audioCtx.resume().catch(()=>{});
   return audioCtx;
 }
-// iPhones start audio only from a tap: any tap at a table with live talk readies it for listening
-addEventListener('pointerdown',()=>{if(G&&G.lt===1&&T&&!muted&&!practiceMode)talkCtx()},{capture:true,passive:true});
+// Phones let a page start audio only from a finished tap: the finger lifting (touchend), a click, or a key, never
+// the finger landing (pointerdown/touchstart don't count). Every such tap readies the audio, so by the time someone
+// talks, a listener who has joined the table or played a card can hear it live.
+function unlockAudio(){
+  if(muted)return;
+  const ctx=talkCtx();if(!ctx)return;
+  try{const s=ctx.createBufferSource();s.buffer=ctx.createBuffer(1,1,22050);s.connect(ctx.destination);s.start(0)}catch(e){} // iPhones also want a sound started in the tap
+  // iPhones mute Web Audio with the ring/silent switch unless the page asks for playback, as a music player would
+  if(!rec)audioSession('playback');
+}
+['touchend','click','keydown'].forEach(t=>addEventListener(t,unlockAudio,{capture:true,passive:true}));
+function audioReady(){return !!audioCtx&&audioCtx.state==='running'}
+// iPhone (Safari 16.4+) audio session: playback while listening (not muted by the silent switch), play-and-record while the mic is open
+function audioSession(t){try{if(navigator.audioSession&&navigator.audioSession.type!==t)navigator.audioSession.type=t}catch(e){}}
 function othersTalking(){let n=0;for(const pid of talkers.keys())if(!G||pid!==G.you)n++;return n}
 const ULAW_DEC=(()=>{const t=new Float32Array(256);for(let i=0;i<256;i++){const u=~i&255,e=(u>>4)&7,m=u&15;let v=((m<<3)+132)<<e;v-=132;t[i]=(u&128?-v:v)/32768}return t})();
 function ulawEnc(x){
@@ -3425,6 +3443,7 @@ function ulawEnc(x){
 }
 async function startLive(r){
   let stream;
+  audioSession('play-and-record');
   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
   catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();return toast(e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?'Allow the microphone to talk':'Couldn’t use the microphone')}
   micAllowed=true;
@@ -3434,6 +3453,14 @@ async function startLive(r){
     return;
   }
   const ctx=talkCtx();let src,proc,sink;
+  if(ctx&&ctx.state!=='running'){ // audio not unlocked yet (the mic press was this visit's first tap): give it a moment
+    await Promise.race([ctx.resume().catch(()=>{}),new Promise(z=>setTimeout(z,400))]);
+    if(rec!==r){stream.getTracks().forEach(t=>t.stop());return}
+    if(ctx.state!=='running'){ // still locked: this press records a voice note instead, and lifting the finger unlocks for next time
+      stream.getTracks().forEach(t=>t.stop());rec=null;
+      return startRec(true,true);
+    }
+  }
   try{
     src=ctx.createMediaStreamSource(stream);proc=ctx.createScriptProcessor(2048,1,1);sink=ctx.createGain();sink.gain.value=0;
     src.connect(proc);proc.connect(sink);sink.connect(ctx.destination); // a silent sink: the processor only runs when connected
@@ -3477,6 +3504,7 @@ function stopLive(r,send){
   const dur=r.live?performance.now()-r.t0:0;
   try{r.proc.onaudioprocess=null;r.src.disconnect();r.proc.disconnect();r.sink.disconnect()}catch(e){}
   try{r.stream.getTracks().forEach(t=>t.stop())}catch(e){} // the phone's mic indicator goes off at once
+  audioSession('playback');
   if(send&&r.n>=400)sendPiece(r); // the last bit (under 50ms isn't worth a request)
   const cancel=!send||dur<REC_MIN;
   if(r.seq>0&&T)fetch('/talk?t='+encodeURIComponent(T)+'&id='+r.id+'&end='+r.seq+(cancel?'&cancel=1':''),{method:'POST'}).catch(()=>{});
@@ -3501,7 +3529,10 @@ function onTalk(m){
   if(m.pid===G.you)return;
   let L=liveIn.get(m.id);if(!L){L={pid:m.pid,base:-1,maxS:-1,played:0,srcs:[]};liveIn.set(m.id,L)}
   const ctx=audioCtx;
-  if(!ctx||ctx.state!=='running'||muted||document.visibilityState!=='visible'||G.lt!==1)return; // not heard live: the replay gets a badge
+  if(muted||document.visibilityState!=='visible'||G.lt!==1)return; // not heard live: the replay gets a badge
+  // sound is turned on by the Join tap; a page reloaded straight into the game has none until its next tap (any tap,
+  // silently). Until then talks aren't played live: they come back as the replay badge, with no prompt mid-game.
+  if(!ctx||ctx.state!=='running')return;
   let u;try{const b=atob(m.a);u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i)}catch(e){return}
   // 8kHz mu-law to the context's rate (linear interpolation); some browsers won't make an 8kHz buffer
   const R=ctx.sampleRate,n=Math.max(1,Math.round(u.length*R/TALK_RATE)),buf=ctx.createBuffer(1,n,R),d=buf.getChannelData(0),k=(u.length-1)/Math.max(1,n-1);
