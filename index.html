@@ -211,6 +211,14 @@ input:focus{border-color:var(--gold-2);outline:none;box-shadow:0 0 0 3px rgba(va
   animation:toastIn .32s var(--ease) both;
 }
 .toast.out{animation:toastOut .25s ease-in both}
+/* a move the server hasn't answered after 2s: says it's on its way (a toast still shows above it) */
+#moveHint{
+  position:fixed;left:50%;top:max(14px,env(safe-area-inset-top));translate:-50% 0;z-index:390;
+  display:flex;align-items:center;gap:8px;padding:7px 14px;border-radius:999px;pointer-events:none;
+  font-size:12.5px;font-weight:600;color:var(--text);background:rgba(var(--toast-rgb),.9);
+  border:1px solid rgba(var(--gold-rgb),.32);box-shadow:0 8px 22px rgba(0,0,0,.4);animation:toastIn .25s var(--ease) both;
+}
+#moveHint i{width:7px;height:7px;border-radius:50%;background:var(--gold-1);animation:vnPulse 1s ease-in-out infinite}
 @keyframes toastIn{from{opacity:0;transform:translateY(-10px) scale(.96)}}
 @keyframes toastOut{to{opacity:0;transform:translateY(-8px)}}
 
@@ -1836,7 +1844,7 @@ addEventListener('pointercancel',()=>{downCard=null},{capture:true,passive:true}
   if(heldRender)setTimeout(()=>{if(heldRender&&!pressAt)requestRender()},0); // after the click has been handled
 },{capture:true,passive:true}));
 
-async function api(b){
+async function api(b,ms){
   if(practiceMode){
     if(b.a==='play'&&P_STATE.turn===0&&pLegal(0).includes(b.id)){pPlay(0,b.id);return {}}
     if(b.a==='start'){startPractice(P_STATE.players[0]&&P_STATE.players[0].name!=='You'?P_STATE.players[0].name:'');return {}}
@@ -1866,7 +1874,11 @@ async function api(b){
     return {};
   }
   try{
-    const send=()=>fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:T,...b})});
+    const send=()=>{ // a time limit (ms) gives up on a request that hangs; it may still arrive, which is harmless for moves
+      const o={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:T,...b})};
+      if(ms&&window.AbortController){const c=new AbortController();o.signal=c.signal;setTimeout(()=>c.abort(),ms)}
+      return fetch('/api',o);
+    };
     let r=await send();
     if(r.status===429){ // briefly over the limit: wait as asked (at most 3s) and try once more; replays are safe
       await new Promise(ok=>setTimeout(ok,Math.min(3000,(+r.headers.get('Retry-After')||1)*1000)));
@@ -2021,16 +2033,45 @@ function predictMove(g,kind,id){
   for(let k=1;k<=ps.length;k++){const q=ps[(i+k)%ps.length];if(!q.spec&&!q.place&&q.n>0){n.turn=q.id;break}}
   return n;
 }
+// The move stays on the felt until the server answers; it goes back to the hand only when the server refuses it.
+// A request lost on the way (weak signal, a stalled free server, a proxy error) is simply sent again: the server
+// can't apply a move twice (the card has left the hand, the turn has moved), so a repeat is safe. Before v1.23 the
+// phone gave up after 8s and put the card back while the request was often still on its way.
+const MOVE_TRY_MS=8000,MOVE_GIVEUP_MS=20000;
 function sendMove(kind,id){
-  const server=G;
-  pred={kind,id,server,timer:setTimeout(()=>rollback('Your connection is slow. Try again.'),8000)};
-  passUntil=0;
+  const p={kind,id,server:G,t0:Date.now()};
+  p.timer=setTimeout(()=>{if(pred===p)moveHint(true)},2000);
+  pred=p;passUntil=0;
   showState(predictMove(G,kind,id));
-  api(kind==='play'?{a:'play',id}:{a:'pass'}).then(r=>{
-    if(!r||!r.err)return;
-    const msg=r.err==='offline'?'You’re offline. Try again.':r.err;
-    if(pred&&pred.kind===kind&&pred.id===id)rollback(msg);else toast(msg); // the reply's own state may already have replaced the move
-  });
+  const body=kind==='play'?{a:'play',id}:{a:'pass'};
+  (async()=>{
+    for(let n=1;;n++){
+      const r=await api(body,MOVE_TRY_MS)||{};
+      if(!r.err){if(pred===p)settle();return} // applied (its state is already on screen)
+      if(r.err==='offline'){
+        if(pred!==p)return; // the event stream confirmed it meanwhile
+        if(Date.now()-p.t0<MOVE_GIVEUP_MS&&T){await new Promise(z=>setTimeout(z,Math.min(3000,600*n)));if(pred===p)continue;return}
+        return rollback('Couldn’t reach the table. Check your connection and play again.');
+      }
+      // refused: the reply's state is the truth and is already on screen. An earlier copy of this move may have
+      // landed first (then "not your turn" / "can't be played" only means it's done): say nothing in that case.
+      if(pred===p)return rollback(r.err);
+      if(!moveLanded(p))toast(r.err);
+      return;
+    }
+  })();
+}
+function moveLanded(p){
+  if(!G||G.room!==p.server.room)return true;
+  if(G.phase!=='playing'||G.round!==p.server.round)return true;
+  return p.kind==='play'?!G.hand.includes(p.id):G.turn!==G.you;
+}
+function moveHint(on){
+  const h=document.getElementById('moveHint');
+  if(!on){if(h)h.remove();return}
+  if(h)return;
+  const d=document.createElement('div');d.id='moveHint';d.setAttribute('role','status');
+  d.innerHTML='<i></i>Sending your move…';document.body.appendChild(d);
 }
 // Is this server state from before our move was applied? (Then it must not undo what the player already sees.)
 function predates(g){
@@ -2038,7 +2079,7 @@ function predates(g){
   if(pred.kind==='play')return g.hand.includes(pred.id);
   return JSON.stringify(g.board)===JSON.stringify(pred.server.board)&&String(g.log.slice(-1))===String(pred.server.log.slice(-1));
 }
-function settle(){if(pred){clearTimeout(pred.timer);pred=null}}
+function settle(){if(pred){clearTimeout(pred.timer);pred=null}moveHint(false)}
 function rollback(msg){
   if(!pred)return;
   const back=pred.server;settle();
