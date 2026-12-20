@@ -3297,18 +3297,24 @@ async function startRec(held,noteOnly){
   if(held)paintRecBar(-1);
   let stream;
   audioSession('play-and-record');
-  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
-  catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();audioSession('playback');return e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?micHelp():toast('Couldn\u2019t use the microphone')}
-  micAllowed=true;
-  if(rec!==r||document.hidden||!T){ // cancelled while the prompt was up
-    stream.getTracks().forEach(t=>t.stop());if(rec===r)rec=null;
+  if(micLive(mic)){clearTimeout(mic.timer);r.mic=mic;stream=mic.stream} // still open from a recent press: no wait for the phone
+  else{
+    coolMic(true);audioSession('play-and-record');
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:MIC_OPTS})}
+    catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();audioSession('playback');return e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?micHelp():toast('Couldn\u2019t use the microphone')}
+    micAllowed=true;
+    if(mic&&mic.stream!==stream)coolMic(true);
+    mic={stream,timer:0};r.mic=mic;
+  }
+  if(rec!==r||document.hidden||!T){ // cancelled while the prompt was up: the mic stays ready for the next press
+    restMic(r.mic);if(rec===r)rec=null;
     // a first press is usually spent on the browser's permission prompt: now say how it works
     if(r.hold&&r.liftedEarly&&!document.hidden)toast('Microphone ready. Hold the mic while you talk, let go to send.');
     return;
   }
   let mr;
   try{mr=new MediaRecorder(stream,{mimeType:type,audioBitsPerSecond:24000})}
-  catch(e){stream.getTracks().forEach(t=>t.stop());rec=null;return toast('Voice notes don\u2019t work in this browser')}
+  catch(e){coolMic(true);rec=null;return toast('Voice notes don\u2019t work in this browser')}
   // some phones take most of a second to start their encoder: the bar says "Starting…" until the recorder
   // reports it is live, and the 8s clock and the clip's length count from then
   Object.assign(r,{starting:false,live:false,mr,stream,chunks:[],t0:performance.now(),type:type.split(';')[0],send:false,dur:0});
@@ -3407,7 +3413,7 @@ function endHold(cancelled){
   const r=rec;if(!h||!r||!r.hold)return; // already sent at 8s, or failed
   const pressed=performance.now()-h.at;
   if(cancelled||h.away){stopRec(false);return toast(r.talk?'Live talk cancelled':'Voice note cancelled')}
-  if(!r.live||performance.now()-r.t0<REC_MIN){
+  if(!r.live||performance.now()-(r.tp||r.t0)<REC_MIN){
     // never asked before: this press went to the permission prompt, and startRec() explains once it's answered
     if(r.starting&&!micAllowed){r.liftedEarly=true;stopRec(false);return}
     stopRec(false);
@@ -3430,9 +3436,8 @@ function stopRec(send){
 function finishRec(r){
   if(r.finished)return;r.finished=true;
   clearInterval(r.timer);
-  try{r.stream.getTracks().forEach(t=>t.stop())}catch(e){} // the phone's mic indicator goes off at once
-  audioSession('playback');
   if(rec===r)rec=null;
+  restMic(r.mic); // the mic stays ready for MIC_WARM_MS, then closes (and the phone's mic indicator goes off)
   const b=document.getElementById('recBar');if(b&&!rec)b.remove();
   if(!r.stopping)r.dur=r.live?Math.min(REC_MAX,performance.now()-r.t0):0;
   if(!r.send||r.dur<REC_MIN||!T)return;
@@ -3470,7 +3475,7 @@ function unlockAudio(){
   const ctx=talkCtx();if(!ctx)return;
   try{const s=ctx.createBufferSource();s.buffer=ctx.createBuffer(1,1,22050);s.connect(ctx.destination);s.start(0)}catch(e){} // iPhones also want a sound started in the tap
   // iPhones mute Web Audio with the ring/silent switch unless the page asks for playback, as a music player would
-  if(!rec)audioSession('playback');
+  if(!rec&&!mic)audioSession('playback');
 }
 ['touchend','click','keydown'].forEach(t=>addEventListener(t,unlockAudio,{capture:true,passive:true}));
 function audioReady(){return !!audioCtx&&audioCtx.state==='running'}
@@ -3510,6 +3515,7 @@ function wakeAudio(){
   if(st!=='running')return;
   if(audioCtx.currentTime!==ck.c){ck={c:audioCtx.currentTime,w:now};return}
   if(now-ck.w>600&&!rec){ // the clock hasn't moved in 0.6s: a stalled output, so start a fresh one
+    coolMic(); // a ready mic is wired to the old one
     const old=audioCtx;audioCtx=null;try{old.close()}catch(e){}
     hushLive();for(const L of liveIn.values()){L.base=-1;L.played=0}
     talkCtx();ck={c:-1,w:0};
@@ -3522,47 +3528,92 @@ function ulawEnc(x){
   let e=7;for(let m=0x4000;!(v&m)&&e>0;m>>=1)e--;
   return ~(sign|(e<<4)|((v>>(e+3))&15))&255;
 }
+// The mic stays open for MIC_WARM_MS after each press, so the next press talks at once: opening a phone's mic
+// takes 0.3-1.5s, and every press used to wait for it (the "red dot"). Nothing is sent unless 🎤 is held; while
+// it's ready, live talk keeps the last quarter-second (a ring), which goes out first, so a word started as the
+// finger lands isn't cut off. It closes after the wait, when the page is hidden, and on leaving the table.
+const MIC_WARM_MS=30000,MIC_OPTS={echoCancellation:true,noiseSuppression:true,autoGainControl:true};
+let mic=null; // {stream,timer, and for live talk: ctx,src,proc,sink,ratio,phase,acc,cnt,ring,ri,rn}
+function micLive(g){try{return !!g&&g.stream.getAudioTracks().some(t=>t.readyState==='live')}catch(e){return false}}
+function coolMic(force){ // close the mic; not while a press is using it unless forced
+  const g=mic;if(!g||(!force&&rec&&rec.mic===g))return;
+  mic=null;clearTimeout(g.timer);
+  try{if(g.proc){g.proc.onaudioprocess=null;g.src.disconnect();g.proc.disconnect();g.sink.disconnect()}}catch(e){}
+  try{g.stream.getTracks().forEach(t=>t.stop())}catch(e){}
+  if(!rec)audioSession('playback');
+}
+function restMic(g){ // a press is over: keep its mic ready for the next one
+  if(!g)return;
+  if(mic!==g){try{g.stream.getTracks().forEach(t=>t.stop())}catch(e){}return}
+  if(document.hidden||!T||practiceMode||!micLive(g)){coolMic(true);return}
+  if(g.proc)g.rn=0; // the ring refills from now, never with audio from before the press ended
+  clearTimeout(g.timer);g.timer=setTimeout(()=>{if(mic===g&&!(rec&&rec.mic===g))coolMic()},MIC_WARM_MS);
+}
+function wireMic(g,ctx){ // live talk: mic -> processor (into a silent sink, or it doesn't run), 8kHz mu-law out
+  const src=ctx.createMediaStreamSource(g.stream),proc=ctx.createScriptProcessor(2048,1,1),sink=ctx.createGain();sink.gain.value=0;
+  src.connect(proc);proc.connect(sink);sink.connect(ctx.destination);
+  Object.assign(g,{ctx,src,proc,sink,ratio:ctx.sampleRate/TALK_RATE,phase:0,acc:0,cnt:0,ring:new Uint8Array(TALK_CHUNK),ri:0,rn:0});
+  proc.onaudioprocess=e=>{
+    const r=rec&&rec.mic===g&&rec.talk&&rec.id&&!rec.stopping?rec:null;
+    const x=e.inputBuffer.getChannelData(0);
+    if(r&&!r.live){r.live=true;r.t0=performance.now();markTalking(G&&G.you,true);paintRecBar(0)}
+    for(let i=0;i<x.length;i++){ // average each 1/8000 s of input: downsampling with a simple low-pass
+      g.acc+=x[i];g.cnt++;g.phase+=1;
+      if(g.phase>=g.ratio){
+        g.phase-=g.ratio;const v=ulawEnc(g.acc/g.cnt);g.acc=0;g.cnt=0;
+        if(r){r.out[r.n++]=v;if(r.n===TALK_CHUNK)sendPiece(r)}
+        else{g.ring[g.ri]=v;g.ri=(g.ri+1)%TALK_CHUNK;if(g.rn<TALK_CHUNK)g.rn++}
+      }
+    }
+  };
+}
+function talkOn(r,g){ // the press now owns the mic
+  clearTimeout(g.timer);
+  Object.assign(r,{starting:false,live:false,mic:g,id:(Date.now().toString(36)+Math.random().toString(36).slice(2,8)).slice(-12),
+    seq:0,out:new Uint8Array(TALK_CHUNK),n:0,t0:performance.now()});
+  if(g.rn===TALK_CHUNK){ // warm: the quarter-second before the press goes out at once, and the red dot is immediate
+    for(let i=0;i<TALK_CHUNK;i++)r.out[i]=g.ring[(g.ri+i)%TALK_CHUNK];
+    r.n=TALK_CHUNK;r.live=true;r.tp=performance.now();r.t0=r.tp-TALK_CH*1000; // the clock counts the kept quarter-second; "too short" counts from the press
+    markTalking(G&&G.you,true);paintRecBar(0);sendPiece(r);
+  }
+  g.rn=0;
+  r.timer=setInterval(()=>{if(!r.live)return;const ms=performance.now()-r.t0;if(ms>=TALK_MAX)stopRec(true);else{paintRecBar(ms);markTalking(G&&G.you,true)}},200);
+}
 async function startLive(r){
-  let stream;
   audioSession('play-and-record');
-  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
+  const ctx0=talkCtx();
+  if(mic&&mic.proc&&mic.ctx===ctx0&&ctx0&&ctx0.state==='running'&&micLive(mic))return talkOn(r,mic);
+  coolMic(true);audioSession('play-and-record');
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:MIC_OPTS})}
   catch(e){if(rec===r)rec=null;const b=document.getElementById('recBar');if(b&&!rec)b.remove();audioSession('playback');return e&&(e.name==='NotAllowedError'||e.name==='SecurityError')?micHelp():toast('Couldn’t use the microphone')}
   micAllowed=true;
-  if(rec!==r||document.hidden||!T){
-    stream.getTracks().forEach(t=>t.stop());if(rec===r)rec=null;
-    if(r.hold&&r.liftedEarly&&!document.hidden)toast('Microphone ready. Hold the mic while you talk.');
-    return;
-  }
-  const ctx=talkCtx();let src,proc,sink;
+  const drop=()=>{try{stream.getTracks().forEach(t=>t.stop())}catch(e){}if(!rec&&!mic)audioSession('playback')};
+  const ctx=talkCtx();
   if(ctx&&ctx.state!=='running'){ // audio not unlocked yet (the mic press was this visit's first tap): give it a moment
     await Promise.race([ctx.resume().catch(()=>{}),new Promise(z=>setTimeout(z,400))]);
-    if(rec!==r){stream.getTracks().forEach(t=>t.stop());return}
+    if(rec!==r){drop();return}
     if(ctx.state!=='running'){ // still locked: this press records a voice note instead, and lifting the finger unlocks for next time
-      stream.getTracks().forEach(t=>t.stop());rec=null;
+      drop();rec=null;
       return startRec(true,true);
     }
   }
-  try{
-    src=ctx.createMediaStreamSource(stream);proc=ctx.createScriptProcessor(2048,1,1);sink=ctx.createGain();sink.gain.value=0;
-    src.connect(proc);proc.connect(sink);sink.connect(ctx.destination); // a silent sink: the processor only runs when connected
-  }catch(e){
-    stream.getTracks().forEach(t=>t.stop());if(rec===r)rec=null;liveBroken=true;
+  if(mic)coolMic(true);
+  const g={stream,timer:0};
+  try{wireMic(g,ctx)}
+  catch(e){
+    drop();if(rec===r)rec=null;liveBroken=true;
     const b=document.getElementById('recBar');if(b)b.remove();
     return toast('Live talk doesn’t work in this browser. Hold the mic again to send a voice note.');
   }
-  const ratio=ctx.sampleRate/TALK_RATE;
-  Object.assign(r,{starting:false,live:false,stream,src,proc,sink,id:(Date.now().toString(36)+Math.random().toString(36).slice(2,8)).slice(-12),
-    seq:0,out:new Uint8Array(TALK_CHUNK),n:0,ratio,phase:0,acc:0,cnt:0,t0:performance.now()});
-  proc.onaudioprocess=e=>{
-    if(r.stopping)return;
-    const x=e.inputBuffer.getChannelData(0);
-    if(!r.live){r.live=true;r.t0=performance.now();markTalking(G&&G.you,true);paintRecBar(0)}
-    for(let i=0;i<x.length;i++){ // average each 1/8000 s of input: downsampling with a simple low-pass
-      r.acc+=x[i];r.cnt++;r.phase+=1;
-      if(r.phase>=r.ratio){r.phase-=r.ratio;r.out[r.n++]=ulawEnc(r.acc/r.cnt);r.acc=0;r.cnt=0;if(r.n===TALK_CHUNK)sendPiece(r)}
-    }
-  };
-  r.timer=setInterval(()=>{if(!r.live)return;const ms=performance.now()-r.t0;if(ms>=TALK_MAX)stopRec(true);else{paintRecBar(ms);markTalking(G&&G.you,true)}},200);
+  mic=g;
+  if(rec!==r||document.hidden||!T){ // let go while the mic was opening: it stays ready, so the next press starts at once
+    if(rec===r)rec=null;
+    restMic(g);
+    if(r.hold&&r.liftedEarly&&!document.hidden)toast('Microphone ready. Hold the mic while you talk.');
+    return;
+  }
+  talkOn(r,g);
 }
 function sendPiece(r){
   if(!r.n)return;
@@ -3582,15 +3633,13 @@ function stopLive(r,send){
   if(r.stopping)return;
   r.stopping=true;clearInterval(r.timer);
   const b=document.getElementById('recBar');if(b)b.remove();
-  const dur=r.live?performance.now()-r.t0:0;
-  try{r.proc.onaudioprocess=null;r.src.disconnect();r.proc.disconnect();r.sink.disconnect()}catch(e){}
-  try{r.stream.getTracks().forEach(t=>t.stop())}catch(e){} // the phone's mic indicator goes off at once
-  audioSession('playback');
+  const dur=r.live?performance.now()-(r.tp||r.t0):0;
   if(send&&r.n>=400)sendPiece(r); // the last bit (under 50ms isn't worth a request)
   const cancel=!send||dur<REC_MIN;
   if(r.seq>0&&T)fetch('/talk?t='+encodeURIComponent(T)+'&id='+r.id+'&end='+r.seq+(cancel?'&cancel=1':''),{method:'POST'}).catch(()=>{});
   if(G)markTalking(G.you,false);
   if(rec===r)rec=null;
+  restMic(r.mic); // the mic stays ready for MIC_WARM_MS, then closes (and the phone's mic indicator goes off)
 }
 // the "talking" ring on a chip: set by each piece, cleared at the end or after 3s without one
 function markTalking(pid,on){
@@ -3598,6 +3647,7 @@ function markTalking(pid,on){
   if(on)talkers.set(pid,Date.now());else talkers.delete(pid);
   const chip=app.querySelector('.players .pl[data-pid="'+pid+'"]');if(chip)chip.classList.toggle('talking',on);
 }
+setInterval(()=>{if(mic&&!rec&&(!T||practiceMode||!micLive(mic)))coolMic()},1000); // left the table, or the phone took the mic back
 setInterval(()=>{const now=Date.now();for(const [pid,at] of talkers)if(now-at>3000&&!(rec&&rec.talk&&G&&pid===G.you))markTalking(pid,false)},1000);
 function onTalk(m){
   if(!G||!m||m.pid==null)return;
@@ -3733,7 +3783,7 @@ function passIfAway(){
   awayPassKey=k;if(!pred)sendMove('pass');
 }
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState!=='visible'){stopRec(false);hushLive();return passIfAway()}
+  if(document.visibilityState!=='visible'){stopRec(false);coolMic();hushLive();return passIfAway()}
   resumedAt=Date.now(); // messages that arrived while the screen was off go to chat, not to seat bubbles
   wakeAudio();
   if(T&&!practiceMode&&(!es||es.readyState!==1))connect();
