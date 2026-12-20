@@ -50,8 +50,8 @@ const PREVIEW_BOT = /WhatsApp\/|facebookexternalhit|Facebot|TelegramBot|Twitterb
 const escAttr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 function ogTags(code) {
   const tags = [['og:type', 'website'], ['og:site_name', 'Sevens'],
-    ['og:title', 'You’re invited to a game of Sevens' + (code ? ' · Table ' + code : '')],
-    ['og:description', 'Your seat is waiting. Tap to join, no app or sign-up needed.']];
+    ['og:title', 'Sevens' + (code ? ' · Table ' + code : '')],
+    ['og:description', 'Tap to join. No app, no sign-up.']];
   if (PUBLIC_ORIGIN) tags.push(['og:url', PUBLIC_ORIGIN + '/' + (code ? '?r=' + code : '')], ['og:image', OG_SRC], ['og:image:secure_url', OG_SRC],
     ['og:image:type', 'image/jpeg'], ['og:image:width', '1200'], ['og:image:height', '630'], ['og:image:alt', 'Four sevens fanned out on a green card table']);
   return tags.map(([k, v]) => '<meta property="' + k + '" content="' + escAttr(v) + '">').join('\n') + '\n<meta name="twitter:card" content="summary_large_image">';

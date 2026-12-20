@@ -2604,7 +2604,7 @@ function lobby(){
   app.className='lobby-mode';
   const host=G.host===G.you,n=G.players.length;
   const inviteRaw=G.url||location.origin+location.pathname+'?r='+G.room;
-  const waHref='https://wa.me/?text='+encodeURIComponent(`🃏 The cards are out and your seat is waiting!\nThink you can beat me at Sevens? 😏\n\nTable *${G.room}* 👉 ${inviteRaw}`);
+  const waHref='https://wa.me/?text='+encodeURIComponent('Think you can beat me at Sevens? 😏\n'+inviteRaw);
   const hostP=G.players.find(p=>p.id===G.host);
   const rows=G.players.map(p=>{
     const me=p.id===G.you,isHost=p.id===G.host;
