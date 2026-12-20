@@ -43,13 +43,25 @@ const LIVE_TALK = env('LIVE_TALK', '1') !== '0';
 const TALK_RATE = 8000, TALK_MAX_MS = 15000, TALK_MAX_BYTES = TALK_RATE * 15.5, TALK_CHUNK_MAX = 4000, TALK_MAX_SEQ = 80;
 const TALK_OPEN_MAX = 3, TALK_IDLE = 2500, TALK_END_WAIT = 1500, TALK_GAP = 1000, TALK_PER_MIN = 15;
 
-// The picture on the link preview card (WhatsApp and the like).
-const OG_PNG = fs.readFileSync(path.join(__dirname, 'og.png'));
+// Link preview card (WhatsApp and the like). The picture's address carries its hash, so a new picture is never hidden by a cached one.
+const OG_IMG = fs.readFileSync(path.join(__dirname, 'og.jpg'));
+const OG_SRC = PUBLIC_ORIGIN && PUBLIC_ORIGIN + '/og.jpg?v=' + crypto.createHash('sha256').update(OG_IMG).digest('hex').slice(0, 8);
+const PREVIEW_BOT = /WhatsApp\/|facebookexternalhit|Facebot|TelegramBot|Twitterbot|Slackbot|Discordbot|LinkedInBot/i;
+const escAttr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+function ogTags(code) {
+  const tags = [['og:type', 'website'], ['og:site_name', 'Sevens'],
+    ['og:title', 'You’re invited to a game of Sevens' + (code ? ' · Table ' + code : '')],
+    ['og:description', 'Your seat is waiting. Tap to join, no app or sign-up needed.']];
+  if (PUBLIC_ORIGIN) tags.push(['og:url', PUBLIC_ORIGIN + '/' + (code ? '?r=' + code : '')], ['og:image', OG_SRC], ['og:image:secure_url', OG_SRC],
+    ['og:image:type', 'image/jpeg'], ['og:image:width', '1200'], ['og:image:height', '630'], ['og:image:alt', 'Four sevens fanned out on a green card table']);
+  return tags.map(([k, v]) => '<meta property="' + k + '" content="' + escAttr(v) + '">').join('\n') + '\n<meta name="twitter:card" content="summary_large_image">';
+}
+// Preview fetchers get this tiny page instead of the whole game
+function previewPage(code) {
+  return Buffer.from('<!doctype html>\n<html lang="en" prefix="og: https://ogp.me/ns#">\n<head>\n<meta charset="utf-8">\n<title>Sevens</title>\n' + ogTags(code) + '\n</head>\n<body>Sevens</body>\n</html>\n');
+}
 // index.html is immutable for the life of the process: compress once, serve with an ETag.
-// Preview cards need a full address for the picture, so its tag exists only when PUBLIC_ORIGIN is known.
-let page = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-if (PUBLIC_ORIGIN) page = page.replace('</title>', () => '</title>\n<meta property="og:image" content="' + PUBLIC_ORIGIN.replace(/"/g, '&quot;') + '/og.png">');
-const INDEX_HTML = Buffer.from(page);
+const INDEX_HTML = Buffer.from(fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8').replace('</title>', () => '</title>\n' + ogTags('')));
 const INDEX_BR = zlib.brotliCompressSync(INDEX_HTML, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
 const INDEX_GZ = zlib.gzipSync(INDEX_HTML, { level: 9 });
 const INDEX_ETAG = '"' + crypto.createHash('sha256').update(INDEX_HTML).digest('base64url').slice(0, 22) + '"';
@@ -1134,7 +1146,12 @@ function handle(req, res) {
     res.writeHead(301, { ...SEC_HEADERS, Location: PUBLIC_ORIGIN + u.pathname + u.search }); return res.end();
   }
   if ((req.method === 'GET' || req.method === 'HEAD') && (u.pathname === '/' || u.pathname === '/index.html')) {
-    const head = { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ETag: INDEX_ETAG, Vary: 'Accept-Encoding' };
+    if (PREVIEW_BOT.test(req.headers['user-agent'] || '')) {
+      const r = (u.searchParams.get('r') || '').toUpperCase(), card = previewPage(/^[A-Z0-9]{3,8}$/.test(r) ? r : '');
+      res.writeHead(200, { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Length': card.length, Vary: 'User-Agent, Accept-Encoding' });
+      return res.end(req.method === 'HEAD' ? undefined : card);
+    }
+    const head = { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ETag: INDEX_ETAG, Vary: 'User-Agent, Accept-Encoding' };
     if (req.headers['if-none-match'] === INDEX_ETAG) { res.writeHead(304, head); return res.end(); }
     const ae = String(req.headers['accept-encoding'] || '');
     let body = INDEX_HTML;
@@ -1144,9 +1161,9 @@ function handle(req, res) {
     res.writeHead(200, head);
     return res.end(req.method === 'HEAD' ? undefined : body);
   }
-  if ((req.method === 'GET' || req.method === 'HEAD') && u.pathname === '/og.png') {
-    res.writeHead(200, { ...SEC_HEADERS, 'Cross-Origin-Resource-Policy': 'cross-origin', 'Content-Type': 'image/png', 'Content-Length': OG_PNG.length, 'Cache-Control': 'public, max-age=86400' });
-    return res.end(req.method === 'HEAD' ? undefined : OG_PNG);
+  if ((req.method === 'GET' || req.method === 'HEAD') && u.pathname === '/og.jpg') {
+    res.writeHead(200, { ...SEC_HEADERS, 'Cross-Origin-Resource-Policy': 'cross-origin', 'Content-Type': 'image/jpeg', 'Content-Length': OG_IMG.length, 'Cache-Control': 'public, max-age=86400' });
+    return res.end(req.method === 'HEAD' ? undefined : OG_IMG);
   }
   if (req.method === 'GET' && u.pathname === '/health') {
     res.writeHead(200, { ...SEC_HEADERS, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });

@@ -5,9 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">
 <meta name="theme-color" content="#0a1310">
 <title>Sevens</title>
-<meta property="og:type" content="website">
-<meta property="og:title" content="Sevens: join my table">
-<meta property="og:description" content="Play the card game Sevens online with friends.">
 <style>
 /* ================= DESIGN TOKENS ================= */
 :root{
@@ -2607,7 +2604,7 @@ function lobby(){
   app.className='lobby-mode';
   const host=G.host===G.you,n=G.players.length;
   const inviteRaw=G.url||location.origin+location.pathname+'?r='+G.room;
-  const waHref='https://wa.me/?text='+encodeURIComponent('Join my Sevens table: '+inviteRaw);
+  const waHref='https://wa.me/?text='+encodeURIComponent(`🃏 The cards are out and your seat is waiting!\nThink you can beat me at Sevens? 😏\n\nTable *${G.room}* 👉 ${inviteRaw}`);
   const hostP=G.players.find(p=>p.id===G.host);
   const rows=G.players.map(p=>{
     const me=p.id===G.you,isHost=p.id===G.host;
