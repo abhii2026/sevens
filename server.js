@@ -47,6 +47,18 @@ const TALK_OPEN_MAX = 3, TALK_IDLE = 2500, TALK_END_WAIT = 1500, TALK_GAP = 1000
 const OG_IMG = fs.readFileSync(path.join(__dirname, 'og.jpg'));
 const OG_SRC = PUBLIC_ORIGIN && PUBLIC_ORIGIN + '/og.jpg?v=' + crypto.createHash('sha256').update(OG_IMG).digest('hex').slice(0, 8);
 const PREVIEW_BOT = /WhatsApp\/|facebookexternalhit|Facebot|TelegramBot|Twitterbot|Slackbot|Discordbot|LinkedInBot/i;
+// A known preview fetcher, or anything that neither names itself a browser nor navigates like one (iPhone apps fetch as "CFNetwork/…")
+function wantsCard(req) {
+  const ua = req.headers['user-agent'] || '';
+  return PREVIEW_BOT.test(ua) || (!/^(Mozilla|Opera)\//.test(ua) && req.headers['sec-fetch-mode'] !== 'navigate');
+}
+// Which apps fetch previews and what they were given: each kind once, at most 60 a run, no addresses or table codes
+const previewSeen = new Set();
+function notePreview(req, what) {
+  const line = what + ' <- ' + (String(req.headers['user-agent'] || '').replace(/[^\x20-\x7e]/g, '?').slice(0, 200) || '(no user agent)');
+  if (previewSeen.size >= 60 || previewSeen.has(line)) return;
+  previewSeen.add(line); console.log('[preview] ' + line);
+}
 const escAttr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 function ogTags(code) {
   const tags = [['og:type', 'website'], ['og:site_name', 'Sevens'],
@@ -1146,11 +1158,13 @@ function handle(req, res) {
     res.writeHead(301, { ...SEC_HEADERS, Location: PUBLIC_ORIGIN + u.pathname + u.search }); return res.end();
   }
   if ((req.method === 'GET' || req.method === 'HEAD') && (u.pathname === '/' || u.pathname === '/index.html')) {
-    if (PREVIEW_BOT.test(req.headers['user-agent'] || '')) {
+    if (wantsCard(req)) {
+      notePreview(req, 'card');
       const r = (u.searchParams.get('r') || '').toUpperCase(), card = previewPage(/^[A-Z0-9]{3,8}$/.test(r) ? r : '');
       res.writeHead(200, { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Length': card.length, Vary: 'User-Agent, Accept-Encoding' });
       return res.end(req.method === 'HEAD' ? undefined : card);
     }
+    if (u.searchParams.has('r') && !req.headers['sec-fetch-mode']) notePreview(req, 'full page'); // maybe a preview fetcher posing as a browser
     const head = { ...SEC_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ETag: INDEX_ETAG, Vary: 'User-Agent, Accept-Encoding' };
     if (req.headers['if-none-match'] === INDEX_ETAG) { res.writeHead(304, head); return res.end(); }
     const ae = String(req.headers['accept-encoding'] || '');
@@ -1162,6 +1176,7 @@ function handle(req, res) {
     return res.end(req.method === 'HEAD' ? undefined : body);
   }
   if ((req.method === 'GET' || req.method === 'HEAD') && u.pathname === '/og.jpg') {
+    notePreview(req, 'picture');
     res.writeHead(200, { ...SEC_HEADERS, 'Cross-Origin-Resource-Policy': 'cross-origin', 'Content-Type': 'image/jpeg', 'Content-Length': OG_IMG.length, 'Cache-Control': 'public, max-age=86400' });
     return res.end(req.method === 'HEAD' ? undefined : OG_IMG);
   }
