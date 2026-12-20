@@ -43,8 +43,13 @@ const LIVE_TALK = env('LIVE_TALK', '1') !== '0';
 const TALK_RATE = 8000, TALK_MAX_MS = 15000, TALK_MAX_BYTES = TALK_RATE * 15.5, TALK_CHUNK_MAX = 4000, TALK_MAX_SEQ = 80;
 const TALK_OPEN_MAX = 3, TALK_IDLE = 2500, TALK_END_WAIT = 1500, TALK_GAP = 1000, TALK_PER_MIN = 15;
 
+// The picture on the link preview card (WhatsApp and the like).
+const OG_PNG = fs.readFileSync(path.join(__dirname, 'og.png'));
 // index.html is immutable for the life of the process: compress once, serve with an ETag.
-const INDEX_HTML = fs.readFileSync(path.join(__dirname, 'index.html'));
+// Preview cards need a full address for the picture, so its tag exists only when PUBLIC_ORIGIN is known.
+let page = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+if (PUBLIC_ORIGIN) page = page.replace('</title>', () => '</title>\n<meta property="og:image" content="' + PUBLIC_ORIGIN.replace(/"/g, '&quot;') + '/og.png">');
+const INDEX_HTML = Buffer.from(page);
 const INDEX_BR = zlib.brotliCompressSync(INDEX_HTML, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
 const INDEX_GZ = zlib.gzipSync(INDEX_HTML, { level: 9 });
 const INDEX_ETAG = '"' + crypto.createHash('sha256').update(INDEX_HTML).digest('base64url').slice(0, 22) + '"';
@@ -1138,6 +1143,10 @@ function handle(req, res) {
     head['Content-Length'] = body.length;
     res.writeHead(200, head);
     return res.end(req.method === 'HEAD' ? undefined : body);
+  }
+  if ((req.method === 'GET' || req.method === 'HEAD') && u.pathname === '/og.png') {
+    res.writeHead(200, { ...SEC_HEADERS, 'Cross-Origin-Resource-Policy': 'cross-origin', 'Content-Type': 'image/png', 'Content-Length': OG_PNG.length, 'Cache-Control': 'public, max-age=86400' });
+    return res.end(req.method === 'HEAD' ? undefined : OG_PNG);
   }
   if (req.method === 'GET' && u.pathname === '/health') {
     res.writeHead(200, { ...SEC_HEADERS, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });

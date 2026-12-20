@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,viewport-fit=cover,interactive-widget=resizes-visual">
 <meta name="theme-color" content="#0a1310">
 <title>Sevens</title>
+<meta property="og:type" content="website">
+<meta property="og:title" content="Sevens: join my table">
+<meta property="og:description" content="Play the card game Sevens online with friends.">
 <style>
 /* ================= DESIGN TOKENS ================= */
 :root{
@@ -1157,34 +1160,14 @@ body.round-over .chat-backdrop{z-index:255}
   -webkit-background-clip:text;background-clip:text;color:transparent;
   filter:drop-shadow(0 6px 22px rgba(var(--gold-rgb),.22));
 }
-.lb-link{
-  font:inherit;color:inherit;text-align:left;-webkit-appearance:none;appearance:none;
-  display:flex;align-items:center;gap:10px;width:100%;max-width:440px;
-  padding:7px 7px 7px 14px;border-radius:14px;cursor:pointer;
-  background:var(--well);border:1px solid rgba(255,255,255,.1);
-  transition:border-color .2s,box-shadow .2s;
-}
-.lb-link:hover,.lb-link:focus-visible{border-color:rgba(var(--gold-rgb),.55);box-shadow:0 0 0 4px rgba(var(--gold-rgb),.1);outline:none}
-.lb-link>svg{width:18px;height:18px;fill:var(--gold-2);flex:none}
-.lb-link code{
-  flex:1;min-width:0;display:flex;white-space:nowrap;text-align:left;
-  font:500 13px var(--mono);color:var(--muted);
-}
-.lb-url-host{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.lb-url-path{flex:none;color:var(--text-2)}
-.lb-url-path b{color:var(--gold-1);font-weight:700}
-.lb-copy{
-  flex:none;display:inline-flex;align-items:center;gap:6px;
-  padding:8px 12px;border-radius:10px;font:700 12.5px/1 var(--sans);color:var(--gold-ink);
-  background:var(--gold-btn);
+.lb-wa{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  min-height:44px;padding:10px 24px;border-radius:12px;text-decoration:none;
+  font:700 15px/1 var(--sans);color:var(--gold-ink);background:var(--gold-btn);
   box-shadow:0 6px 14px rgba(var(--gold-rgb),.28),inset 0 1px 0 rgba(255,255,255,.35);
 }
-.lb-copy svg{width:14px;height:14px;fill:currentColor}
-.lb-copy .ic-ok{display:none}
-.lb-link.copied{border-color:rgba(var(--ok-rgb),.6);box-shadow:0 0 0 4px rgba(var(--ok-rgb),.14)}
-.lb-link.copied .lb-copy{background:linear-gradient(180deg,#86efac,#4ade80 55%,#22c55e);color:#062411;box-shadow:0 6px 16px rgba(var(--ok-rgb),.32);animation:copyPop .35s var(--ease)}
-.lb-link.copied .lb-copy .ic-copy{display:none}
-.lb-link.copied .lb-copy .ic-ok{display:block}
+.lb-wa:focus-visible{outline:2px solid var(--gold-1);outline-offset:3px}
+.lb-wa svg{width:20px;height:20px;fill:currentColor}
 @keyframes copyPop{40%{transform:scale(1.08)}}
 .room-chip .ic-ok{display:none}
 .room-chip.copied{color:var(--ok);border-color:rgba(var(--ok-rgb),.55)}
@@ -1571,18 +1554,16 @@ function copyText(txt,onOk){
   const done=()=>{toast('Invite link copied');if(onOk)onOk()};
   const failed=()=>{
     if(navigator.share)navigator.share({title:'Join my Sevens table',url:txt}).catch(()=>{});
-    else toast('Could not copy — press and hold the link to copy it');
+    else toast('Could not copy — share the table code instead');
   };
   if(legacyCopy(txt))return done();
   if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(txt).then(done,failed);
   else failed();
 }
-// "Copied!" feedback on the lobby link row and the top-bar room chip; survives re-renders for ~2.5s
+// "Copied!" feedback on the top-bar room chip; survives re-renders for ~2.5s
 let copiedUntil=0,copiedTimer=0;
 function paintCopied(){
   const on=Date.now()<copiedUntil;
-  const sh=document.getElementById('share');
-  if(sh){sh.classList.toggle('copied',on);const t=sh.querySelector('.lb-copy-txt');if(t)t.textContent=on?'Copied!':'Copy';}
   const rc=document.getElementById('roomCopyBtn');if(rc)rc.classList.toggle('copied',on);
 }
 function markCopied(){copiedUntil=Date.now()+2500;paintCopied();clearTimeout(copiedTimer);copiedTimer=setTimeout(paintCopied,2600)}
@@ -2399,7 +2380,7 @@ document.addEventListener('click',async e=>{
   if(e.target.closest('#shareCardBtn'))return shareScorecard();
   if(e.target.closest('#dlCardBtn'))return downloadScorecard();
   if(e.target.closest('[data-leave]'))return askLeaveTable();
-  if(e.target.closest('#share')||e.target.closest('#roomCopyBtn')){
+  if(e.target.closest('#roomCopyBtn')){
     const url=G?(G.url||location.origin+location.pathname+'?r='+G.room):location.href;
     copyText(url,markCopied);return;
   }
@@ -2619,9 +2600,7 @@ function lobby(){
   app.className='lobby-mode';
   const host=G.host===G.you,n=G.players.length;
   const inviteRaw=G.url||location.origin+location.pathname+'?r='+G.room;
-  let urlHost=inviteRaw,urlPath='';
-  try{const u=new URL(inviteRaw);urlHost=u.host+u.pathname;urlPath=u.search}catch(e){}
-  const urlPathHTML=esc(urlPath).replace(esc(G.room),'<b>'+esc(G.room)+'</b>');
+  const waHref='https://wa.me/?text='+encodeURIComponent('Join my Sevens table: '+inviteRaw);
   const hostP=G.players.find(p=>p.id===G.host);
   const rows=G.players.map(p=>{
     const me=p.id===G.you,isHost=p.id===G.host;
@@ -2647,12 +2626,8 @@ function lobby(){
       ${brandHTML}
       <span class="lb-label">Table code</span>
       <div class="lb-code" aria-label="Table code ${esc(G.room)}">${esc(G.room)}</div>
-      <button class="lb-link" id="share" type="button" title="Copy invite link" aria-label="Copy invite link">
-        <svg viewBox="0 0 24 24"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
-        <code title="${esc(inviteRaw)}"><span class="lb-url-host">${esc(urlHost)}</span><span class="lb-url-path">${urlPathHTML}</span></code>
-        <span class="lb-copy"><svg class="ic-copy" viewBox="0 0 24 24"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg><svg class="ic-ok" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span class="lb-copy-txt" aria-live="polite">Copy</span></span>
-      </button>
-      <p class="lb-hint">Send the link, or have friends enter the code on the home screen.</p>
+      <a class="lb-wa" href="${esc(waHref)}" target="_blank" rel="noopener" aria-label="Invite on WhatsApp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2c-1.5 0-3-.4-4.3-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2z"/><path d="M8.9 7.3c.2 0 .4 0 .6.5l.8 1.9c.1.2 0 .4-.1.5l-.5.7c-.1.2-.2.3 0 .6.7 1.200 1.700 2.200 3 2.800.3.1.4.1.6-.1l.7-.9c.2-.2.3-.2.600-.1l1.8.9c.3.1.4.2.4.400 0 .6-.3 1.3-.900 1.7-.500.400-1.200.5-2 .300-1.200-.300-2.600-.900-4.200-2.300-1.400-1.400-2.300-2.900-2.500-4-.200-1 .2-1.900.800-2.600.200-.2.500-.3.900-.3z"/></svg>Invite</a>
+      <p class="lb-hint">Or have friends enter the code on the home screen.</p>
     </section>
     <section class="lp-panel lb-panel" aria-labelledby="lbTitle">
       <div class="lb-head">
